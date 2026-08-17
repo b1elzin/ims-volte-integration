@@ -1,56 +1,62 @@
-# IMS & VoLTE Integration
+# ims-volte-integration
 
-A provider-neutral orchestration service for activating voice over LTE across multiple downstream systems while keeping partial failures recoverable.
+Experiment around a three-step VoLTE activation:
 
-## Activation saga
+1. enable the subscriber voice profile;
+2. register the subscriber in IMS;
+3. publish the voice route.
 
-```mermaid
-sequenceDiagram
-  participant API
-  participant Profile as Subscriber Profile
-  participant IMS
-  participant Route as Routing Directory
-  API->>Profile: enable LTE voice profile
-  Profile-->>API: completed
-  API->>IMS: register subscriber
-  IMS-->>API: completed
-  API->>Route: publish voice route
-  alt route succeeds
-    Route-->>API: activation completed
-  else route fails
-    API->>IMS: remove registration
-    API->>Profile: restore previous profile
-  end
-```
+Each completed step is journaled. If a later call fails, the orchestrator walks the completed steps in reverse order and calls their compensations.
 
-## Capabilities
-
-- Idempotent activation requests
-- Step-level execution journal
-- Saga compensation in reverse order
-- Synthetic failure injection for each downstream boundary
-- Correlation IDs and actionable terminal state
-- Deactivation using the reverse dependency order
-- No provider-specific payload leaks into the public API
-
-## Run
+## Try the saga
 
 ```bash
 npm install
 npm run dev
 ```
 
+Successful activation:
+
 ```bash
 curl -X POST http://localhost:3004/v1/activations \
   -H "content-type: application/json" \
-  -H "idempotency-key: activation-demo-001" \
-  -d '{"subscriberRef":"subscriber-demo-1001","voiceAddress":"voice-demo-1001.example.test"}'
+  -H "idempotency-key: activation-001" \
+  -d '{"subscriberRef":"subscriber-1001","voiceAddress":"voice-1001.example.test"}'
 ```
 
-To observe compensation, add `"failAt":"ROUTING_DIRECTORY"` to the body.
+Fail the routing step and inspect the compensation journal:
 
-## Why it matters
+```json
+{
+  "subscriberRef": "subscriber-1002",
+  "voiceAddress": "voice-1002.example.test",
+  "failAt": "ROUTING_DIRECTORY"
+}
+```
 
-VoLTE is not a single downstream call. Subscriber profile, IMS registration and voice routing can succeed independently. The orchestration model makes those boundaries visible and restores previous state when the workflow cannot complete.
+Expected order:
 
-See [ADR 001](docs/adr/001-saga-compensation.md).
+```text
+SUBSCRIBER_PROFILE  EXECUTE     SUCCEEDED
+IMS_REGISTRATION    EXECUTE     SUCCEEDED
+ROUTING_DIRECTORY   EXECUTE     FAILED
+IMS_REGISTRATION    COMPENSATE  SUCCEEDED
+SUBSCRIBER_PROFILE  COMPENSATE  SUCCEEDED
+```
+
+## Development
+
+```bash
+npm test
+npm run typecheck
+npm run build
+```
+
+## Notes
+
+- Compensation is not a distributed transaction. A compensation can fail and the workflow exposes `COMPENSATION_FAILED` for operator action.
+- Adapters are deterministic fakes; they do not implement a vendor protocol.
+- Workflow state is in memory and idempotency is local to one process.
+- Deactivation and reconciliation workers are not implemented yet.
+
+The reason for choosing an orchestrated saga is in [ADR 001](docs/adr/001-saga-compensation.md).
